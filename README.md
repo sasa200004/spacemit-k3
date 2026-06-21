@@ -1,64 +1,59 @@
-# K3 Ozaki laboratory
+# K3 Ozaki Scheme
 
-SpacemiT K3のX100/A100構成でOzaki schemeを評価するための参照実装とIME適性probeです。
-現段階の目的はベンチマーク値を先に出すことではなく、A100のvmadotが
-Ozaki-IIの誤差ゼロINT8 GEMM原語になるかをbitwiseに判定することです。
+Reference implementation and IME qualification probe for evaluating the Ozaki scheme on SpacemiT K3's X100/A100 configuration.
 
-## 現在の主対象: Ozaki-I INT8
+The current goal is not to produce benchmark numbers first, but to determine bitwise whether the A100's `vmadot` can serve as an error-free INT8 GEMM primitive for Ozaki-II.
 
-Ozaki-IIより実装・誤差解析が成熟しているOzaki-Iを先行します。推奨候補は、
-round-to-nearest slice分割とgroupwise INT32 accumulationを組み合わせるH variantです。
+## Current Focus: Ozaki-I INT8
 
-- 8 slicesではINT8 GEMM 36回。K=16,384ならFP64 reductionは36回から8回へ削減可能。
-- Hが常にbitmaskより高精度とは限らないため、BM/RN/EF/Hを同一入力で比較します。
-- A100 workerはslice pairでなくoutput tileを所有し、同じ桁重みの積をlocal INT32へまとめます。
-- 詳細は[Ozaki-I INT8計画](docs/ozaki1-int8-plan-ja.md)にあります。
+Ozaki-I is prioritized over Ozaki-II as its implementation and error analysis are more mature. The recommended candidate is the **H variant**, which combines round-to-nearest slice splitting with groupwise INT32 accumulation.
 
-## IMEについての結論
+- 8 slices require 36 INT8 GEMMs. At K=16,384, FP64 reductions can be cut from 36 to 8.
+- H is not always more accurate than bitmask splitting; BM/RN/EF/H are all compared on identical inputs.
+- A100 workers own output tiles rather than slice pairs, accumulating same-weight products into local INT32 registers.
+- Details are in the [Ozaki-I INT8 plan](docs/ozaki1-int8-plan-ja.md) (Japanese).
 
-- 公開IME仕様のvmadotはsigned INT8入力、INT32 accumulatorを持ちます。
-- A100のVLEN=1024ではINT8タイルは8x8x16、1命令は1024 MAC = 2048 opsです。
-- 同じ仕様のFP8 vfmadotはFP16 accumulationです。2026年FP8 Ozaki-IIが仮定する
-  FP32 accumulationを満たさないため、K3ではまずINT8版を優先します。
-- 仕様はINT32 overflow時の挙動を明記していません。probeがwrap/saturate/otherを実測します。
-- 公開IME exampleは固定タイルだけで、任意形状の最適化GEMM APIは確認できていません。
-  最初の実装は8x8x16を原語とする独自blocked GEMMになります。
-- 60 TOPSは公開タイル表と2 GHz x 8 coresから見るとINT4の理論値
-  (約65.5 TOPS)と整合します。INT8の同じ上限計算は約32.8 TOPSです。
-  これは公開仕様からの推論であり、probeの実測で確定します。
+## IME Conclusions
 
-## 内容
+- The published IME specification's `vmadot` takes signed INT8 inputs with an INT32 accumulator.
+- At A100 VLEN=1024, the INT8 tile is 8×8×16; one instruction performs 1024 MACs = 2048 ops.
+- The same specification's FP8 `vfmadot` uses FP16 accumulation. Since it does not satisfy the FP32 accumulation assumed by the 2026 FP8 Ozaki-II paper, the INT8 path is prioritized on K3.
+- The specification does not define INT32 overflow behavior; the probe measures wrap/saturate/other empirically.
+- Published IME examples use fixed tiles only; no optimized GEMM API for arbitrary shapes has been confirmed. The initial implementation uses a custom blocked GEMM built on the 8×8×16 primitive.
+- 60 TOPS, when cross-referenced with the published tile table and 2 GHz × 8 cores, is consistent with the INT4 theoretical limit (~65.5 TOPS). The equivalent INT8 limit is ~32.8 TOPS. This is an inference from the published specification; the probe will confirm it empirically.
 
-- reference/ozaki2_ref.py: 依存なしのOzaki-II/CRT CPU oracle
-- reference/ozaki1_ref.py: BM/RN/EF/Hを比較できるOzaki-I INT8 oracle/planner
-- experiments/ozaki1_sweep.py: 精度・GEMM数・reduction数のCSV sweep
-- probe/ozaki_ime_probe.c: A100 8x8x16 vmadot exactness/overflow/throughput probe
-- tests/test_reference.py: CRT、符号付き剰余、FP64級精度、INT32境界のテスト
-- docs/experiment-plan-ja.md: 実装段階、合否基準、性能モデル、クラスタ方式
-- docs/ozaki1-int8-plan-ja.md: Ozaki-I INT8の主実験計画
-- docs/ozaki1-cpu-results-ja.md: 16x16 CPU oracleの初期accuracy sweep結果
-- scripts/run_on_k3.sh: K3上でメタデータとsingle/multi-process結果を採取
+## Contents
 
-## ローカル参照テスト
+- `reference/ozaki2_ref.py` — Dependency-free Ozaki-II/CRT CPU oracle
+- `reference/ozaki1_ref.py` — Ozaki-I INT8 oracle/planner with BM/RN/EF/H comparison
+- `experiments/ozaki1_sweep.py` — CSV sweep for accuracy, GEMM count, and reduction count
+- `probe/ozaki_ime_probe.c` — A100 8×8×16 `vmadot` exactness/overflow/throughput probe
+- `tests/test_reference.py` — Tests for CRT, signed modulo, FP64-class precision, INT32 bounds
+- `docs/experiment-plan-ja.md` — Implementation phases, pass criteria, performance model, cluster strategy (Japanese)
+- `docs/ozaki1-int8-plan-ja.md` — Ozaki-I INT8 main experiment plan (Japanese)
+- `docs/ozaki1-cpu-results-ja.md` — Initial accuracy sweep results from 16×16 CPU oracle (Japanese)
+- `scripts/run_on_k3.sh` — Metadata and single/multi-process result collection on K3
 
-    python3 -m unittest discover -s tests -v
-    python3 -m reference.ozaki1_ref --size 8 --slices 8 --phi 4 --split nearest
-    python3 -m experiments.ozaki1_sweep --size 8 --slices 7,8,9 --phis 0,4 --seeds 1
-    python3 -m reference.ozaki2_ref --size 8 --moduli 14 --seed 1
+## Local Reference Tests
 
-## K3でのprobe
+    python -m unittest discover -s tests -v
+    python -m reference.ozaki1_ref --size 8 --slices 8 --phi 4 --split nearest
+    python -m experiments.ozaki1_sweep --size 8 --slices 7,8,9 --phis 0,4 --seeds 1
+    python -m reference.ozaki2_ref --size 8 --moduli 14 --seed 1
 
-SpaceMIT IME対応assemblerでビルドし、RVV状態が初期化される前にA100へ移します。
-X100とA100はVLENが異なるため、開始後のcore migrationは禁止です。
+## Running the Probe on K3
+
+Build with the SpaceMIT IME-aware assembler and transfer to the A100 before RVV state initialization. X100 and A100 have different VLENs; core migration after initialization is forbidden.
 
     make k3
     ai ./build/ozaki_ime_probe --repeats 100000000
     sh scripts/run_on_k3.sh
 
-VLENB=128でなければprobeはexit 77で停止します。assemblerがvmadotを認識しない場合は、
-公式IME対応toolchainを指定してmake k3 CC=/path/to/riscv64-unknown-linux-gnu-gccを実行します。
+The probe exits with status 77 unless VLENB=128. If the assembler does not recognize `vmadot`, specify the official IME toolchain:
 
-## 一次資料
+    make k3 CC=/path/to/riscv64-unknown-linux-gnu-gcc
+
+## References
 
 - [Ozaki Scheme II (2025)](https://arxiv.org/abs/2504.08009)
 - [DGEMM on Integer Matrix Multiplication Unit](https://arxiv.org/abs/2306.11975)
